@@ -386,12 +386,11 @@ public class DataBinder implements PropertyEditorRegistry, TypeConverter {
 	 * modifications by malicious users when binding HTTP request parameters.
 	 * <p>Supports "xxx*", "*xxx", "*xxx*" and "xxx*yyy" matches (with an
 	 * arbitrary number of pattern parts), as well as direct equality.
-	 * <p>The default implementation of this method stores disallowed field patterns
-	 * in {@linkplain PropertyAccessorUtils#canonicalPropertyName(String) canonical}
-	 * form. The default implementation also transforms disallowed field patterns
-	 * to {@linkplain String#toLowerCase() lowercase} to support case-insensitive
-	 * pattern matching in {@link #isAllowed}. Subclasses which override this method
-	 * must therefore take both of these transformations into account.
+	 * <p>The default implementation of this method stores disallowed field
+	 * patterns in {@linkplain PropertyAccessorUtils#canonicalPropertyName(String)
+	 * canonical} form, and subsequently pattern matching in {@link #isAllowed}
+	 * is case-insensitive. Subclasses that override this method must therefore
+	 * take this transformation into account.
 	 * <p>More sophisticated matching can be implemented by overriding the
 	 * {@link #isAllowed} method.
 	 * <p>Alternatively, specify a list of <i>allowed</i> field patterns.
@@ -407,7 +406,7 @@ public class DataBinder implements PropertyEditorRegistry, TypeConverter {
 		else {
 			String[] fieldPatterns = new String[disallowedFields.length];
 			for (int i = 0; i < fieldPatterns.length; i++) {
-				fieldPatterns[i] = PropertyAccessorUtils.canonicalPropertyName(disallowedFields[i]).toLowerCase();
+				fieldPatterns[i] = PropertyAccessorUtils.canonicalPropertyName(disallowedFields[i]);
 			}
 			this.disallowedFields = fieldPatterns;
 		}
@@ -631,8 +630,104 @@ public class DataBinder implements PropertyEditorRegistry, TypeConverter {
 	protected boolean isAllowed(String field) {
 		String[] allowed = getAllowedFields();
 		String[] disallowed = getDisallowedFields();
-		return ((ObjectUtils.isEmpty(allowed) || PatternMatchUtils.simpleMatch(allowed, field)) &&
-				(ObjectUtils.isEmpty(disallowed) || !PatternMatchUtils.simpleMatch(disallowed, field.toLowerCase())));
+		if (!ObjectUtils.isEmpty(allowed) && !PatternMatchUtils.simpleMatch(allowed, field)) {
+			return false;
+		}
+		if (!ObjectUtils.isEmpty(disallowed)) {
+			return !simpleMatchIgnoreCase(disallowed, field);
+		}
+		return true;
+	}
+
+	/**
+	 * Match a String against the given patterns, ignoring case, supporting the
+	 * following simple pattern styles: "xxx*", "*xxx", "*xxx*" and "xxx*yyy"
+	 * matches (with an arbitrary number of pattern parts), as well as direct
+	 * equality.
+	 * <p>Characters are compared one by one via
+	 * {@link String#regionMatches(boolean, int, String, int, int)}, independent
+	 * of the default locale and without changing the length of either String.
+	 * @param patterns the patterns to match against
+	 * @param str the String to match
+	 * @return whether the String matches any of the given patterns
+	 * @see org.springframework.util.PatternMatchUtils#simpleMatch(String[], String)
+	 */
+	private static boolean simpleMatchIgnoreCase(String[] patterns, String str) {
+		if (patterns != null) {
+			for (String pattern : patterns) {
+				if (simpleMatch(pattern, str, true)) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Match a String against the given pattern, supporting the following simple
+	 * pattern styles: "xxx*", "*xxx", "*xxx*" and "xxx*yyy" matches (with an
+	 * arbitrary number of pattern parts), as well as direct equality.
+	 * @param pattern the pattern to match against
+	 * @param str the String to match
+	 * @param ignoreCase whether to ignore case when comparing characters
+	 * @return whether the String matches the given pattern
+	 * @see org.springframework.util.PatternMatchUtils#simpleMatch(String, String)
+	 */
+	private static boolean simpleMatch(String pattern, String str, boolean ignoreCase) {
+		if (pattern == null || str == null) {
+			return false;
+		}
+		int firstIndex = pattern.indexOf('*');
+		if (firstIndex == -1) {
+			return (ignoreCase ? pattern.equalsIgnoreCase(str) : pattern.equals(str));
+		}
+		if (firstIndex == 0) {
+			if (pattern.length() == 1) {
+				return true;
+			}
+			int nextIndex = pattern.indexOf('*', firstIndex + 1);
+			if (nextIndex == -1) {
+				String part = pattern.substring(1);
+				return (str.length() >= part.length() &&
+						str.regionMatches(ignoreCase, str.length() - part.length(), part, 0, part.length()));
+			}
+			String part = pattern.substring(1, nextIndex);
+			if ("".equals(part)) {
+				return simpleMatch(pattern.substring(nextIndex), str, ignoreCase);
+			}
+			int partIndex = indexOf(str, part, 0, ignoreCase);
+			while (partIndex != -1) {
+				if (simpleMatch(pattern.substring(nextIndex), str.substring(partIndex + part.length()), ignoreCase)) {
+					return true;
+				}
+				partIndex = indexOf(str, part, partIndex + 1, ignoreCase);
+			}
+			return false;
+		}
+		return (str.length() >= firstIndex &&
+				pattern.regionMatches(ignoreCase, 0, str, 0, firstIndex) &&
+				simpleMatch(pattern.substring(firstIndex), str.substring(firstIndex), ignoreCase));
+	}
+
+	/**
+	 * Find the first occurrence of the given part within the given String,
+	 * starting at the specified index and optionally ignoring case.
+	 * @param str the String to search in
+	 * @param part the part to search for
+	 * @param fromIndex the index to start the search from
+	 * @param ignoreCase whether to ignore case when comparing characters
+	 * @return the index of the first occurrence, or -1 if none
+	 */
+	private static int indexOf(String str, String part, int fromIndex, boolean ignoreCase) {
+		if (!ignoreCase) {
+			return str.indexOf(part, fromIndex);
+		}
+		for (int i = fromIndex; i <= str.length() - part.length(); i++) {
+			if (str.regionMatches(true, i, part, 0, part.length())) {
+				return i;
+			}
+		}
+		return -1;
 	}
 
 	/**

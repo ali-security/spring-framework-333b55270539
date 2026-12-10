@@ -37,6 +37,7 @@ import org.springframework.beans.IndexedTestBean;
 import org.springframework.beans.MutablePropertyValues;
 import org.springframework.beans.NotWritablePropertyException;
 import org.springframework.beans.NullValueInNestedPathException;
+import org.springframework.beans.PropertyAccessorUtils;
 import org.springframework.beans.SerializablePerson;
 import org.springframework.beans.TestBean;
 import org.springframework.beans.propertyeditors.CustomCollectionEditor;
@@ -572,15 +573,144 @@ public class DataBinderTests extends TestCase {
 		assertEquals("spouse.name", disallowedFields[0]);
 	}
 
-	public void testSetDisallowedFieldsStoresCanonicalLowercasePatterns() {
+	public void testSetDisallowedFieldsStoresCanonicalPatterns() {
 		DataBinder binder = new DataBinder(new TestBean());
 		binder.setDisallowedFields(new String[] {"Age", "SomeMap['KEY3']", "SPOUSE.*"});
 
 		String[] disallowedFields = binder.getDisallowedFields();
 		assertEquals(3, disallowedFields.length);
-		assertEquals("age", disallowedFields[0]);
-		assertEquals("somemap[key3]", disallowedFields[1]);
-		assertEquals("spouse.*", disallowedFields[2]);
+		assertEquals("Age", disallowedFields[0]);
+		assertEquals("SomeMap[KEY3]", disallowedFields[1]);
+		assertEquals("SPOUSE.*", disallowedFields[2]);
+	}
+
+	public void testBindingWithMixedCaseDisallowedFieldPatternsStoredInCanonicalForm() throws Exception {
+		TestBean rod = new TestBean();
+		rod.setSpouse(new TestBean());
+		DataBinder binder = new CanonicalDisallowedFieldsDataBinder(rod);
+		binder.setDisallowedFields(new String[] {"NaM*", "*OUCHY", "*pOUs*", "favourite*COLOUR"});
+		assertEquals("NaM*", binder.getDisallowedFields()[0]);
+		MutablePropertyValues pvs = new MutablePropertyValues();
+		pvs.add("name", "Rod");
+		pvs.add("touchy", "Rod");
+		pvs.add("spouse.name", "Kerry");
+		pvs.add("favouriteColour", "BLUE");
+		pvs.add("age", "32");
+
+		binder.bind(pvs);
+		binder.close();
+		assertNull("did not change name", rod.getName());
+		assertNull("did not change touchy", rod.getTouchy());
+		assertNull("did not change spouse's name", rod.getSpouse().getName());
+		assertNull("did not change favourite colour", rod.getFavouriteColour());
+		assertEquals("changed age correctly", 32, rod.getAge());
+		String[] disallowedFields = binder.getBindingResult().getSuppressedFields();
+		assertEquals(4, disallowedFields.length);
+		assertTrue(ObjectUtils.containsElement(disallowedFields, "name"));
+		assertTrue(ObjectUtils.containsElement(disallowedFields, "touchy"));
+		assertTrue(ObjectUtils.containsElement(disallowedFields, "spouse.name"));
+		assertTrue(ObjectUtils.containsElement(disallowedFields, "favouriteColour"));
+	}
+
+	public void testIsAllowedMatchesMixedCaseDisallowedFieldPatternsIgnoringCase() {
+		DataBinder binder = new CanonicalDisallowedFieldsDataBinder(new TestBean());
+		binder.setDisallowedFields(new String[] {"geT*", "*TeSt", "*stuff*", "on*Event", "SomeMap[KEY3]"});
+
+		assertFalse(binder.isAllowed("GetMe"));
+		assertFalse(binder.isAllowed("getme"));
+		assertFalse(binder.isAllowed("someTEST"));
+		assertFalse(binder.isAllowed("myTeSt"));
+		assertFalse(binder.isAllowed("someSTUFFhere"));
+		assertFalse(binder.isAllowed("STUFF"));
+		assertFalse(binder.isAllowed("ONmyEVENT"));
+		assertFalse(binder.isAllowed("onEvent"));
+		assertFalse(binder.isAllowed("someMap[key3]"));
+		assertFalse(binder.isAllowed("SOMEMAP[Key3]"));
+
+		assertTrue(binder.isAllowed("name"));
+		assertTrue(binder.isAllowed("testing"));
+		assertTrue(binder.isAllowed("stuf"));
+		assertTrue(binder.isAllowed("onEventual"));
+		assertTrue(binder.isAllowed("someMap[key4]"));
+	}
+
+	public void testIsAllowedMatchesAllowedFieldPatternsCaseSensitively() {
+		DataBinder binder = new DataBinder(new TestBean());
+		binder.setAllowedFields(new String[] {"name", "spouse.*"});
+		binder.setDisallowedFields(new String[] {"SPOUSE.AGE"});
+
+		assertTrue(binder.isAllowed("name"));
+		assertFalse(binder.isAllowed("NAME"));
+		assertTrue(binder.isAllowed("spouse.name"));
+		assertFalse(binder.isAllowed("Spouse.name"));
+		assertFalse(binder.isAllowed("spouse.age"));
+	}
+
+	public void testIsAllowedWithDoubleWildcardDisallowedFieldPattern() {
+		DataBinder binder = new DataBinder(new TestBean());
+		binder.setDisallowedFields(new String[] {"**OUCHY", "spouse.**"});
+
+		assertFalse(binder.isAllowed("touchy"));
+		assertFalse(binder.isAllowed("Spouse.Name"));
+		assertTrue(binder.isAllowed("name"));
+		assertTrue(binder.isAllowed("spouse"));
+	}
+
+	public void testBindingWithDisallowedFieldsIsCaseInsensitiveInTurkishLocale() throws Exception {
+		Locale defaultLocale = Locale.getDefault();
+		Locale.setDefault(new Locale("tr", "TR"));
+		try {
+			TestBean rod = new TestBean();
+			DataBinder binder = new DataBinder(rod);
+			binder.setDisallowedFields(new String[] {"someMap[title]", "someMap[ID]", "someMap[*FIELD]"});
+			MutablePropertyValues pvs = new MutablePropertyValues();
+			pvs.add("someMap[TITLE]", "value1");
+			pvs.add("someMap['id']", "value2");
+			pvs.add("someMap[myfield]", "value3");
+			pvs.add("someMap[key1]", "value4");
+
+			binder.bind(pvs);
+			binder.close();
+			assertNull("did not bind someMap[TITLE]", rod.getSomeMap().get("TITLE"));
+			assertNull("did not bind someMap[id]", rod.getSomeMap().get("id"));
+			assertNull("did not bind someMap[myfield]", rod.getSomeMap().get("myfield"));
+			assertEquals("value4", rod.getSomeMap().get("key1"));
+			String[] disallowedFields = binder.getBindingResult().getSuppressedFields();
+			assertEquals(3, disallowedFields.length);
+			assertTrue(ObjectUtils.containsElement(disallowedFields, "someMap[TITLE]"));
+			assertTrue(ObjectUtils.containsElement(disallowedFields, "someMap[id]"));
+			assertTrue(ObjectUtils.containsElement(disallowedFields, "someMap[myfield]"));
+		}
+		finally {
+			Locale.setDefault(defaultLocale);
+		}
+	}
+
+	public void testBindingWithDisallowedFieldsIsCaseInsensitiveForDottedCapitalI() throws Exception {
+		Locale defaultLocale = Locale.getDefault();
+		Locale.setDefault(Locale.ENGLISH);
+		try {
+			TestBean rod = new TestBean();
+			DataBinder binder = new DataBinder(rod);
+			binder.setDisallowedFields(new String[] {"someMap[title]", "someMap[*id]"});
+			MutablePropertyValues pvs = new MutablePropertyValues();
+			pvs.add("someMap['T\u0130TLE']", "value1");
+			pvs.add("someMap[USER\u0130D]", "value2");
+			pvs.add("someMap[key1]", "value3");
+
+			binder.bind(pvs);
+			binder.close();
+			assertNull("did not bind someMap[T\u0130TLE]", rod.getSomeMap().get("T\u0130TLE"));
+			assertNull("did not bind someMap[USER\u0130D]", rod.getSomeMap().get("USER\u0130D"));
+			assertEquals("value3", rod.getSomeMap().get("key1"));
+			String[] disallowedFields = binder.getBindingResult().getSuppressedFields();
+			assertEquals(2, disallowedFields.length);
+			assertTrue(ObjectUtils.containsElement(disallowedFields, "someMap[T\u0130TLE]"));
+			assertTrue(ObjectUtils.containsElement(disallowedFields, "someMap[USER\u0130D]"));
+		}
+		finally {
+			Locale.setDefault(defaultLocale);
+		}
 	}
 
 	public void testSetDisallowedFieldsWithNullArray() {
@@ -1587,6 +1717,30 @@ public class DataBinderTests extends TestCase {
 		String[] disallowedFields = binder.getBindingResult().getSuppressedFields();
 		assertEquals(1, disallowedFields.length);
 		assertEquals("beanName", disallowedFields[0]);
+	}
+
+
+	/**
+	 * DataBinder subclass which stores disallowed field patterns in canonical
+	 * form only, as documented in {@link DataBinder#setDisallowedFields}.
+	 */
+	private static class CanonicalDisallowedFieldsDataBinder extends DataBinder {
+
+		private String[] canonicalDisallowedFields;
+
+		public CanonicalDisallowedFieldsDataBinder(Object target) {
+			super(target);
+		}
+
+		@Override
+		public void setDisallowedFields(String... disallowedFields) {
+			this.canonicalDisallowedFields = PropertyAccessorUtils.canonicalPropertyNames(disallowedFields);
+		}
+
+		@Override
+		public String[] getDisallowedFields() {
+			return this.canonicalDisallowedFields;
+		}
 	}
 
 
